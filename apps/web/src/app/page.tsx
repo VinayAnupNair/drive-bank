@@ -1,5 +1,10 @@
 'use client';
 
+const AI_URL   = process.env.NEXT_PUBLIC_AI_URL   || 'http://localhost:5050'; // Node (OpenAI) summarizer
+const RECO_URL = process.env.NEXT_PUBLIC_RECO_URL || 'http://localhost:8080'; // Prolog (Next Logic)
+
+
+
 import { useState } from 'react';
 
 interface Recommendation {
@@ -41,6 +46,9 @@ export default function AutoRecommender() {
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [expandedExplanation, setExpandedExplanation] = useState<number | null>(null);
+  const [explanations, setExplanations] = useState<Record<number, string>>({});
+  const [loadingExplanation, setLoadingExplanation] = useState<number | null>(null);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
@@ -62,16 +70,11 @@ export default function AutoRecommender() {
         ...formData,
         income: formData.income ? parseInt(formData.income, 10) : 0,
         budget: parseInt(formData.budget, 10),
-        down_payment: parseInt(formData.down_payment, 10),
+        down_payment: Math.max(0, parseInt(formData.down_payment, 10) || 0),
         term: parseInt(formData.term, 10),
       };
 
-      // Ensure down payment doesn't exceed a reasonable amount
-      if (payload.down_payment < 0) {
-        payload.down_payment = 0;
-      }
-
-      const res = await fetch('http://localhost:8080/recommend', {
+      const res = await fetch(`${RECO_URL}/recommend`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -82,11 +85,12 @@ export default function AutoRecommender() {
         throw new Error(text || `Request failed with status ${res.status}`);
       }
 
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => ({} as any));
       if (data?.recommendations) {
-        // Sort by score descending (highest first)
-        const sorted = [...data.recommendations].sort((a, b) => b.score - a.score);
+        const sorted = [...data.recommendations].sort((a: Recommendation, b: Recommendation) => b.score - a.score);
         setRecommendations(sorted);
+        setExplanations({});
+        setExpandedExplanation(null);
       } else if (data?.code === 500) {
         setError(data.message || 'Server error');
       } else {
@@ -94,11 +98,71 @@ export default function AutoRecommender() {
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
-      setError('Failed to connect to API: ' + errorMessage);
+      setError('Failed to connect to Prolog API: ' + errorMessage);
     } finally {
       setLoading(false);
     }
   };
+
+
+    const handleWhyClick = async (idx: number, vehicle: Recommendation) => {
+    // Toggle if we already have it cached
+      if (explanations[idx]) {
+        setExpandedExplanation(expandedExplanation === idx ? null : idx);
+        return;
+      }
+
+      setLoadingExplanation(idx);
+      try {
+        // Build grounded facts (no prose, no currency symbols)
+        const body = {
+          car: vehicle.model,
+          facts: {
+            price: vehicle.price,
+            mpg: vehicle.mpg,
+            seats: vehicle.seats,
+            drivetrain: vehicle.drivetrain,            // e.g., 'awd' | 'fwd' | '4x4'
+            hybrid: vehicle.hybrid === 'yes',
+            user: {
+              // include whatever you actually used when scoring; optional but helps the explanation stay grounded
+              pref_drive: formData.awd ? 'awd' : undefined,
+              wants_hybrid: formData.prefer_hybrid || undefined,
+              // add max_price/min_seats if you have them in your scoring inputs
+              // max_price: ..., 
+              // min_seats: ...
+            },
+            reasons: vehicle.reasons || []
+          }
+        };
+
+        const response = await fetch(`${AI_URL}/explain`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+
+        if (!response.ok) {
+          throw new Error(await response.text());
+        }
+
+        const data = await response.json();
+        setExplanations((prev) => ({
+          ...prev,
+          [idx]: data.explanation || 'No explanation available.',
+        }));
+        setExpandedExplanation(idx);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setExplanations((prev) => ({
+          ...prev,
+          [idx]: `Error fetching explanation: ${msg}`,
+        }));
+        setExpandedExplanation(idx);
+      } finally {
+        setLoadingExplanation(null);
+      }
+    };
+
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-red-50 to-rose-100 p-6">
@@ -284,11 +348,26 @@ export default function AutoRecommender() {
                   </div>
 
                   <div className="p-5">
-                    <div className="mb-5 pb-5 border-b">
+                    <div className="mb-5 pb-5 border-b flex justify-between items-center">
                       <div className="inline-block bg-green-100 text-green-800 px-3 py-1 rounded-full text-sm font-semibold">
                         ✓ Best: {vehicle.best_plan.toUpperCase()}
                       </div>
+                      <button
+                        onClick={() => handleWhyClick(idx, vehicle)}
+                        disabled={loadingExplanation === idx}
+                        className="px-4 py-1 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white rounded-lg text-sm font-semibold transition flex items-center gap-2"
+                      >
+                        {loadingExplanation === idx ? '⏳' : '💡'} {expandedExplanation === idx ? 'Hide' : 'Why?'}
+                      </button>
                     </div>
+
+                    {expandedExplanation === idx && (
+                      <div className="mb-5 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                        <p className="text-sm text-gray-800 leading-relaxed">
+                          {explanations[idx] || 'Loading explanation...'}
+                        </p>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-4 mb-5">
                       {vehicle.lease && (

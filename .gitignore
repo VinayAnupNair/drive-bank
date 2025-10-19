@@ -1,0 +1,3 @@
+apps/web/.env
+apps/prolog-api/.env
+apps/ai-summarizer/.env

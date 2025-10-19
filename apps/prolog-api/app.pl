@@ -116,11 +116,11 @@ residual_rate(hatch, 0.62) :- !.
 residual_rate(_,     0.58).
 
 lease_payment(Price, Down, ResidualRate, MF, Term, LeasePmt) :-
-    CapCost  is max(0, Price - Down),
-    Residual is Price * ResidualRate,
-    DepFee   is (CapCost - Residual) / Term,
-    FinFee   is (CapCost + Residual) * MF,
-    LeasePmt is DepFee + FinFee.
+    CapCost       is max(0, Price - Down),
+    ResidualValue is Price * ResidualRate,
+    Depreciation  is (CapCost - ResidualValue) / Term,
+    FinanceCharge is (CapCost + ResidualValue) * MF,
+    LeasePmt      is abs(Depreciation) + FinanceCharge.
 
 /* =========================
    HTTP
